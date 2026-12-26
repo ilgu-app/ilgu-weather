@@ -26,14 +26,14 @@ for _,r in d.iterrows():
     else:continue
     if not b and not c:continue
     lat,lon=float(r['위도(초/100)']),float(r['경도(초/100)'])
-    best=min(C,key=lambda x:km(lat,lon,x[3],x[4]));e=[best[2],best[1],round(km(lat,lon,best[3],best[4]),1)]
+    best=min(C,key=lambda x:km(lat,lon,x[3],x[4]));e=[best[2],best[1],round(km(lat,lon,best[3],best[4]),1),int(r['격자 X']),int(r['격자 Y'])]  # 끝 둘: 단기예보 격자
     if s=='세종':b='세종시'
     T[s][b][c]=e
     m=next((b[:j+1] for j,ch in enumerate(b) if ch=='시' and j<len(b)-1 and b.endswith('구')),None)
     if m and c:T[s][m].setdefault(c,e)            # 「고양시」처럼 구를 빼고 적어도 찾게
-    if m and not c:agg[(s,m)].append((lat,lon))
+    if m and not c:agg[(s,m)].append((lat,lon,int(r['격자 X']),int(r['격자 Y'])))
 for (s,m),L in agg.items():
     lat=sum(x[0] for x in L)/len(L);lon=sum(x[1] for x in L)/len(L);best=min(C,key=lambda x:km(lat,lon,x[3],x[4]))
-    T[s][m][''] = [best[2],best[1],round(km(lat,lon,best[3],best[4]),1)]
-json.dump({'v':1,'t':T},open(out,'w',encoding='utf-8'),ensure_ascii=False,separators=(',',':'))
+    T[s][m][''] = [best[2],best[1],round(km(lat,lon,best[3],best[4]),1),L[0][2],L[0][3]]
+json.dump({'v':2,'t':T},open(out,'w',encoding='utf-8'),ensure_ascii=False,separators=(',',':'))
 n=sum(len(v) for s in T.values() for v in s.values());print('stations',len(C),'entries',n)
