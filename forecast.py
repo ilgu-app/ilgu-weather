@@ -13,7 +13,10 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-BASE = "https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/getVilageFcst"
+HOSTS = ["https://apis.data.go.kr", "http://apis.data.go.kr"]   # https가 막히면 http로
+PATH = "/1360000/VilageFcstInfoService_2.0/getVilageFcst"
+BASE = HOSTS[0] + PATH
+TIMEOUT = 60
 TIMES = ["0200", "0500", "0800", "1100", "1400", "1700", "2000", "2300"]
 
 def base_now(now):
@@ -24,9 +27,9 @@ def base_now(now):
     y = t - timedelta(days=1)
     return y.strftime("%Y%m%d"), "2300"
 
-def url(key, bd, bt, nx, ny):
+def url(key, bd, bt, nx, ny, rows=1000):
     k = key if "%" in key else urllib.parse.quote(key, safe="")
-    q = urllib.parse.urlencode({"pageNo": 1, "numOfRows": 1000, "dataType": "JSON",
+    q = urllib.parse.urlencode({"pageNo": 1, "numOfRows": rows, "dataType": "JSON",
                                 "base_date": bd, "base_time": bt, "nx": nx, "ny": ny})
     return f"{BASE}?serviceKey={k}&{q}"
 
@@ -34,7 +37,7 @@ def get(u, tries=4):
     last = ""
     for i in range(tries):
         try:
-            with urllib.request.urlopen(u, timeout=30) as r:
+            with urllib.request.urlopen(u, timeout=TIMEOUT) as r:
                 raw = r.read().decode("utf-8", "replace")
             j = json.loads(raw)
             h = j.get("response", {}).get("header", {})
@@ -81,6 +84,34 @@ def summarize(items):
         out[f"{d[:4]}-{d[4:6]}-{d[6:]}"] = [round(tmx), round(tmn), pop, skys.most_common(1)[0][0], pty, min(hrs)]
     return out
 
+def probe(key, bd, bt):
+    """처음에 한 곳만 작게 불러 보고, 되는 주소(https/http)를 골라요. 안 되면 까닭을 적고 바로 멈춰요."""
+    global BASE
+    notes = []
+    for h in HOSTS:
+        BASE = h + PATH
+        t0 = time.time()
+        try:
+            n = len(get(url(key, bd, bt, 60, 127, rows=10), tries=1))
+            print(f"[확인] {h} 응답 {time.time()-t0:.1f}초, 항목 {n}개 → 이 주소로 받아요")
+            return
+        except Exception as e:
+            notes.append(f"{h}: {e} ({time.time()-t0:.1f}초)")
+            print("[확인]", notes[-1])
+    # 비교용: 같은 서버의 기온(ASOS) 서비스는 되는지
+    try:
+        a = "https://apis.data.go.kr/1360000/AsosDalyInfoService/getWthrDataList"
+        k = key if "%" in key else urllib.parse.quote(key, safe="")
+        y = (datetime.now() - timedelta(days=2)).strftime("%Y%m%d")
+        u = f"{a}?serviceKey={k}&pageNo=1&numOfRows=1&dataType=JSON&dataCd=ASOS&dateCd=DAY&startDt={y}&endDt={y}&stnIds=108"
+        t0 = time.time()
+        with urllib.request.urlopen(u, timeout=TIMEOUT) as r:
+            r.read()
+        notes.append(f"비교: 기온(ASOS) 서비스는 {time.time()-t0:.1f}초에 응답해요")
+    except Exception as e:
+        notes.append(f"비교: 기온(ASOS) 서비스도 안 돼요: {e}")
+    sys.exit("단기예보 서버에 닿지 않아요.\n" + "\n".join(notes))
+
 def main():
     key = os.environ.get("ASOS_KEY", "").strip()
     if not key:
@@ -88,6 +119,7 @@ def main():
     grids = json.load(open(os.path.join(HERE, "tools", "fc_grids.json"), encoding="utf-8"))  # {"전남":[[60,61],...]}
     bd, bt = base_now(datetime.now())
     print(f"발표 {bd} {bt}")
+    probe(key, bd, bt)
     outdir = os.path.join(HERE, "data", "fc"); os.makedirs(outdir, exist_ok=True)
     idx, ok, bad = {"base": bd + bt, "f": {}}, 0, []
     for n, (sido, gs) in enumerate(sorted(grids.items()), 1):
