@@ -9,6 +9,7 @@
 인증키는 환경변수 ASOS_KEY로만 받아요(저장소 비밀값 KMA_KEY). 파일에는 적지 않아요.
 """
 import json, os, sys, time, urllib.parse, urllib.request, urllib.error
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
@@ -16,7 +17,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HOSTS = ["https://apis.data.go.kr", "http://apis.data.go.kr"]   # https가 막히면 http로
 PATH = "/1360000/VilageFcstInfoService_2.0/getVilageFcst"
 BASE = HOSTS[0] + PATH
-TIMEOUT = 60
+TIMEOUT = 25
+WORKERS = 6          # 한꺼번에 부르는 수(초당 호출 한도 안쪽)
+BUDGET = 32 * 60     # 이 시간이 넘으면 받은 데까지 저장하고 끝내요(못 받은 곳은 지난 예보 유지)
 TIMES = ["0200", "0500", "0800", "1100", "1400", "1700", "2000", "2300"]
 
 def base_now(now):
@@ -33,7 +36,7 @@ def url(key, bd, bt, nx, ny, rows=1000):
                                 "base_date": bd, "base_time": bt, "nx": nx, "ny": ny})
     return f"{BASE}?serviceKey={k}&{q}"
 
-def get(u, tries=4):
+def get(u, tries=2):
     last = ""
     for i in range(tries):
         try:
@@ -93,11 +96,11 @@ def probe(key, bd, bt):
         t0 = time.time()
         try:
             n = len(get(url(key, bd, bt, 60, 127, rows=10), tries=1))
-            print(f"[확인] {h} 응답 {time.time()-t0:.1f}초, 항목 {n}개 → 이 주소로 받아요")
+            print(f"[확인] {h} 응답 {time.time()-t0:.1f}초, 항목 {n}개 → 이 주소로 받아요", flush=True)
             return
         except Exception as e:
             notes.append(f"{h}: {e} ({time.time()-t0:.1f}초)")
-            print("[확인]", notes[-1])
+            print("[확인]", notes[-1], flush=True)
     # 비교용: 같은 서버의 기온(ASOS) 서비스는 되는지
     try:
         a = "https://apis.data.go.kr/1360000/AsosDalyInfoService/getWthrDataList"
@@ -118,30 +121,55 @@ def main():
         sys.exit("인증키가 없어요. 저장소 Settings > Secrets > Actions에 KMA_KEY를 넣어 주세요.")
     grids = json.load(open(os.path.join(HERE, "tools", "fc_grids.json"), encoding="utf-8"))  # {"전남":[[60,61],...]}
     bd, bt = base_now(datetime.now())
-    print(f"발표 {bd} {bt}")
+    print(f"발표 {bd} {bt}", flush=True)
     probe(key, bd, bt)
     outdir = os.path.join(HERE, "data", "fc"); os.makedirs(outdir, exist_ok=True)
-    idx, ok, bad = {"base": bd + bt, "f": {}}, 0, []
-    for n, (sido, gs) in enumerate(sorted(grids.items()), 1):
-        g = {}
-        for nx, ny in gs:
-            try:
-                g[f"{nx},{ny}"] = summarize(get(url(key, bd, bt, nx, ny))); ok += 1
-            except Exception as e:
-                bad.append(f"{sido} {nx},{ny}: {e}")
-                if not ok and len(bad) >= 5:              # 처음 5곳이 다 안 되면 더 해도 같아요: 바로 멈춰요
-                    sys.exit("처음 5곳이 모두 실패했어요. 단기예보 승인이 아직 반영 안 됐거나(신청 뒤 1~2시간 걸려요) 인증키 문제예요.\n" + "\n".join(bad))
-            time.sleep(0.05)
-        if g:
-            f = f"s{n:02d}.json"
-            json.dump({"base": bd + bt, "g": g}, open(os.path.join(outdir, f), "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
-            idx["f"][sido] = f
-    for b in bad[:20]:
-        print("[실패]", b)
+    jobs = [(sido, nx, ny) for sido, gs in sorted(grids.items()) for nx, ny in gs]
+    res, bad, t0 = defaultdict(dict), [], time.time()
+    def one(job):
+        sido, nx, ny = job
+        if time.time() - t0 > BUDGET:
+            return job, None, "시간 넘김"
+        try:
+            return job, summarize(get(url(key, bd, bt, nx, ny))), None
+        except Exception as e:
+            return job, None, str(e)
+    done = 0
+    with ThreadPoolExecutor(WORKERS) as ex:
+        for f in as_completed([ex.submit(one, j) for j in jobs]):
+            (sido, nx, ny), v, err = f.result(); done += 1
+            if v is not None:
+                res[sido][f"{nx},{ny}"] = v
+            else:
+                bad.append(f"{sido} {nx},{ny}: {err}")
+                if not res and len(bad) >= 12:
+                    os._exit(print("처음 12곳이 모두 실패했어요:\n" + "\n".join(bad[:12]), flush=True) or 1)
+            if done % 200 == 0:
+                print(f"[진행] {done}/{len(jobs)} ({time.time()-t0:.0f}초, 실패 {len(bad)})", flush=True)
+    ok = sum(len(v) for v in res.values())
     if not ok:
-        sys.exit("모든 격자에서 실패했어요. 단기예보 활용신청이 승인됐는지, 인증키를 확인해 주세요.")
+        sys.exit("모든 격자에서 실패했어요.\n" + "\n".join(bad[:20]))
+    old = {}
+    try:
+        old = json.load(open(os.path.join(outdir, "index.json"), encoding="utf-8")).get("f", {})
+    except Exception:
+        pass
+    idx = {"base": bd + bt, "f": {}}
+    for n, sido in enumerate(sorted(grids), 1):
+        f = f"s{n:02d}.json"; path = os.path.join(outdir, f); g = {}
+        if sido in old:                                   # 이번에 못 받은 격자는 지난 예보를 그대로 둬요
+            try:
+                g = json.load(open(path, encoding="utf-8")).get("g", {})
+            except Exception:
+                g = {}
+        g.update(res.get(sido, {}))
+        if g:
+            json.dump({"base": bd + bt, "g": g}, open(path, "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
+            idx["f"][sido] = f
     json.dump(idx, open(os.path.join(outdir, "index.json"), "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
-    print(f"완료: 격자 {ok}곳, 실패 {len(bad)}곳")
+    for b in bad[:15]:
+        print("[실패]", b)
+    print(f"완료: 격자 {ok}곳, 실패 {len(bad)}곳, {time.time()-t0:.0f}초", flush=True)
 
 if __name__ == "__main__":
     main()
