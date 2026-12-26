@@ -1,3 +1,4 @@
+
 name: 단기예보 모으기
 on:
   schedule:
@@ -12,7 +13,7 @@ concurrency:
 jobs:
   forecast:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -22,7 +23,7 @@ jobs:
         env:
           ASOS_KEY: ${{ secrets.KMA_KEY }}
           TZ: Asia/Seoul
-        run: python forecast.py
+        run: python -u forecast.py
       - name: 바뀐 파일 올리기
         run: |
           git config user.name "ilgu-weather-bot"
