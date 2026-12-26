@@ -42,8 +42,12 @@ def get(u, tries=4):
                 it = j["response"]["body"]["items"]["item"]
                 return it if isinstance(it, list) else [it]
             last = f"{h.get('resultCode')} {h.get('resultMsg')}"
+            if str(h.get("resultCode")) in ("20", "22", "30", "31", "32", "33"):   # 인증키·승인·한도 문제는 다시 해도 같아요
+                raise RuntimeError(last)
         except json.JSONDecodeError:
             last = "JSON이 아닌 응답: " + raw[:160].replace("\n", " ")
+            if "SERVICE_KEY" in raw or "LIMITED" in raw:
+                raise RuntimeError(last)
         except (urllib.error.URLError, TimeoutError, KeyError, TypeError) as e:
             last = f"실패: {getattr(e, 'reason', e)}"
         time.sleep(1.5 * (i + 1))
@@ -93,6 +97,8 @@ def main():
                 g[f"{nx},{ny}"] = summarize(get(url(key, bd, bt, nx, ny))); ok += 1
             except Exception as e:
                 bad.append(f"{sido} {nx},{ny}: {e}")
+                if not ok and len(bad) >= 5:              # 처음 5곳이 다 안 되면 더 해도 같아요: 바로 멈춰요
+                    sys.exit("처음 5곳이 모두 실패했어요. 단기예보 승인이 아직 반영 안 됐거나(신청 뒤 1~2시간 걸려요) 인증키 문제예요.\n" + "\n".join(bad))
             time.sleep(0.05)
         if g:
             f = f"s{n:02d}.json"
