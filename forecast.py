@@ -146,6 +146,18 @@ def main():
                     os._exit(print("처음 12곳이 모두 실패했어요:\n" + "\n".join(bad[:12]), flush=True) or 1)
             if done % 200 == 0:
                 print(f"[진행] {done}/{len(jobs)} ({time.time()-t0:.0f}초, 실패 {len(bad)})", flush=True)
+    # 2차: 처음에 못 받은 곳은 천천히(2곳씩) 한 번 더
+    retry = [tuple(x.split(": ")[0].replace(",", " ").split()) for x in bad]
+    if retry and res and time.time() - t0 < BUDGET:
+        print(f"[다시] 못 받은 {len(retry)}곳을 천천히 다시 받아요", flush=True)
+        bad = []
+        with ThreadPoolExecutor(2) as ex:
+            for f in as_completed([ex.submit(one, (sd, int(x), int(y))) for sd, x, y in retry]):
+                (sido, nx, ny), v, err = f.result()
+                if v is not None:
+                    res[sido][f"{nx},{ny}"] = v
+                else:
+                    bad.append(f"{sido} {nx},{ny}: {err}")
     ok = sum(len(v) for v in res.values())
     if not ok:
         sys.exit("모든 격자에서 실패했어요.\n" + "\n".join(bad[:20]))
