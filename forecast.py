@@ -18,8 +18,8 @@ HOSTS = ["https://apis.data.go.kr", "http://apis.data.go.kr"]   # https가 막�
 PATH = "/1360000/VilageFcstInfoService_2.0/getVilageFcst"
 BASE = HOSTS[0] + PATH
 TIMEOUT = 25
-WORKERS = 6          # 한꺼번에 부르는 수(초당 호출 한도 안쪽)
-BUDGET = 32 * 60     # 이 시간이 넘으면 받은 데까지 저장하고 끝내요(못 받은 곳은 지난 예보 유지)
+WORKERS = 4          # 한꺼번에 부르는 수(초당 호출 한도 안쪽)
+BUDGET = 42 * 60     # 이 시간이 넘으면 받은 데까지 저장하고 끝내요(못 받은 곳은 지난 예보 유지)
 TIMES = ["0200", "0500", "0800", "1100", "1400", "1700", "2000", "2300"]
 
 def base_now(now):
@@ -131,7 +131,9 @@ def main():
         if time.time() - t0 > BUDGET:
             return job, None, "시간 넘김"
         try:
-            return job, summarize(get(url(key, bd, bt, nx, ny))), None
+            v = summarize(get(url(key, bd, bt, nx, ny)))
+            v["_b"] = bd + bt                              # 격자마다 발표 시각(못 받아 지난 예보가 남은 곳을 앱이 알아보게)
+            return job, v, None
         except Exception as e:
             return job, None, str(e)
     done = 0
